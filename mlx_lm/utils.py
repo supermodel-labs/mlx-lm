@@ -1075,14 +1075,36 @@ def quantize_model(
         fine_grained_config = False
         quantized_config["quantization"] = dict(quant_params)
 
+    # A model can name a smaller affine group size for layers the run's group size
+    # does not divide (qwen4_exp's 160-wide n-gram tables at the default 64), so they
+    # are quantized instead of staying in full precision.
+    fallback_group_size = getattr(model, "quant_group_size_fallback", None)
+
     def wrapped_predicate(path, module):
         if not hasattr(module, "to_quantized"):
-            return False
-        if module.weight.shape[-1] % group_size != 0:
             return False
         bool_or_params = True
         if quant_predicate is not None:
             bool_or_params = quant_predicate(path, module)
+        if not bool_or_params:
+            return False
+        # Divisibility is checked against the group size this layer would use.
+        in_dims = module.weight.shape[-1]
+        layer_group_size = (
+            bool_or_params.get("group_size", group_size)
+            if isinstance(bool_or_params, dict)
+            else group_size
+        )
+        if in_dims % layer_group_size != 0:
+            if (
+                bool_or_params is True
+                and mode == "affine"
+                and fallback_group_size
+                and in_dims % fallback_group_size == 0
+            ):
+                bool_or_params = {**quant_params, "group_size": fallback_group_size}
+            else:
+                return False
         # The scale is a parameter of the layer, so the config must record it
         # for the loader to rebuild the same shapes.
         if global_scale and bool_or_params and _takes_global_scale(module):

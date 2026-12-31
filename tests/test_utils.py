@@ -138,6 +138,57 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(config["quantization"]["group_size"], 64)
         self.assertEqual(config["quantization"]["bits"], 4)
 
+    def test_quantize_group_size_fallback(self):
+        class Tiny(nn.Module):
+            def __init__(self, fallback=None):
+                super().__init__()
+                self.wide = nn.Embedding(256, 160)  # 64 does not divide 160, 32 does
+                self.odd = nn.Linear(100, 128)  # neither 64 nor 32 divides 100
+                self.proj = nn.Linear(128, 128)
+                if fallback:
+                    self.quant_group_size_fallback = fallback
+
+        # Without the model opting in, a layer the group size does not divide stays as it is.
+        _, config = utils.quantize_model(Tiny(), {}, 64, 4)
+        self.assertNotIn("wide", config["quantization"])
+
+        model, config = utils.quantize_model(Tiny(fallback=32), {}, 64, 4)
+        self.assertIsInstance(model.wide, nn.QuantizedEmbedding)
+        self.assertEqual(model.wide.group_size, 32)
+        self.assertEqual(
+            config["quantization"]["wide"],
+            {"group_size": 32, "bits": 4, "mode": "affine"},
+        )
+        self.assertIsInstance(model.proj, nn.QuantizedLinear)
+        self.assertEqual(model.proj.group_size, 64)
+        self.assertNotIn("proj", config["quantization"])
+        self.assertIsInstance(model.odd, nn.Linear)
+
+        # The fallback is for affine only; other modes fix their own group size.
+        model, _ = utils.quantize_model(Tiny(fallback=32), {}, None, None, mode="nvfp4")
+        self.assertEqual(model.wide.group_size, 16)
+
+    def test_quantize_checks_the_predicates_group_size(self):
+        class Tiny(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.wide = nn.Linear(160, 128)
+
+        model, _ = utils.quantize_model(
+            Tiny(),
+            {},
+            64,
+            4,
+            quant_predicate=lambda p, m: {"group_size": 32, "bits": 4, "mode": "affine"},
+        )
+        self.assertIsInstance(model.wide, nn.QuantizedLinear)
+        self.assertEqual(model.wide.group_size, 32)
+
+    def test_qwen4_exp_quantizes_ngram_tables(self):
+        from mlx_lm.models import qwen4_exp
+
+        self.assertEqual(qwen4_exp.Model.quant_group_size_fallback, 32)
+
     def test_convert(self):
         mlx_path = os.path.join(self.test_dir, "mlx_model")
 

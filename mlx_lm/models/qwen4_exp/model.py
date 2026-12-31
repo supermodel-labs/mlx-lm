@@ -81,6 +81,11 @@ class Model(nn.Module):
     def sanitize(self, weights: dict[str, mx.array]) -> dict[str, mx.array]:
         return checkpoint.sanitize(self, weights)
 
+    # The PLE n-gram tables are `ple_head_dim` wide (160), which the default affine
+    # group size (64) does not divide. They hold over half the weights (102 of 161 GB
+    # left in bf16 at 4 bits), so quantize them at group size 32 instead.
+    quant_group_size_fallback = 32
+
     @property
     def quant_predicate(self) -> Callable[[str, nn.Module], bool]:
         def predicate(path: str, _: nn.Module) -> bool:
